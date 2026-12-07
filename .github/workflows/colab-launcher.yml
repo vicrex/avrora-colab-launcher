@@ -129,7 +129,7 @@ jobs:
       AVRORA_TEST_EVENT_FILE_ID: ${{ inputs.test_event_file_id }}
       AVRORA_E2E_CANDIDATE_FOLDER_ID: "1cj2JnnyYT554wCFbrbxT3cVPp69kJgAr"
       AVRORA_E2E_RECEIPT_FOLDER_ID: "13AuKzQ2Ef0H8g7N3n6kRzDq88tuU4x4-"
-      AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+      AVRORA_PRIVATE_DRIVE_ADC_JSON_B64: ${{ secrets.AVRORA_PRIVATE_DRIVE_ADC_JSON_B64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

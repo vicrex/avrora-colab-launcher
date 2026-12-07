@@ -84,7 +84,9 @@ def build_handoff(raw: bytes, run_id: str) -> tuple[dict[str, Any], dict[str, An
 
 class DriveApi:
     def __init__(self):
-        encoded = os.environ.get("AVRORA_COLAB_ADC_JSON_B64", "")
+        # Drive access is deliberately separate from the Colab runtime token.
+        # Never widen or reuse the Colab credential for private Drive reads.
+        encoded = os.environ.get("AVRORA_PRIVATE_DRIVE_ADC_JSON_B64", "")
         if not encoded:
             raise RuntimeError("BLOCKED_E2E_AUTH_MISSING")
         try:

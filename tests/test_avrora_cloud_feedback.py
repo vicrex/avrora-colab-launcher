@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import unittest
+from unittest.mock import patch
 
-from tools.avrora_cloud_feedback import build_handoff, canonical, validate_event
+from tools.avrora_cloud_feedback import DriveApi, build_handoff, canonical, validate_event
 
 
 def fixture():
@@ -31,6 +33,11 @@ def fixture():
 
 
 class CloudLocalFeedbackTests(unittest.TestCase):
+    def test_private_drive_auth_is_separate_from_colab_adc(self):
+        with patch.dict(os.environ, {"AVRORA_COLAB_ADC_JSON_B64": "not-a-drive-token"}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "BLOCKED_E2E_AUTH_MISSING"):
+                DriveApi()
+
     def test_synthetic_loss_round_trips_into_non_executable_candidate(self):
         raw = fixture()
         candidate, receipt = build_handoff(raw, "47741199999")
