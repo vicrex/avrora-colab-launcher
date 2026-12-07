@@ -46,6 +46,8 @@ class CloudLocalFeedbackTests(unittest.TestCase):
         self.assertEqual(receipt["candidate_id"], identity)
         self.assertEqual(receipt["status"], "PASS_TEST_ONLY_EVENT_INGEST_AND_CANDIDATE_RETURN")
         self.assertEqual(receipt["orders_submitted"], 0)
+        self.assertEqual(receipt["candidate_sha256"],
+                         hashlib.sha256(canonical(candidate)).hexdigest())
 
     def test_rejects_production_scope_and_real_permission(self):
         event = json.loads(fixture())

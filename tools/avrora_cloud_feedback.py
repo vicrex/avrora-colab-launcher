@@ -170,7 +170,9 @@ def main() -> None:
         receipt_name = "AVRORA_E2E_TEST_RECEIPT_" + str(run_id) + ".json"
         candidate_id = drive.put_verified(candidate_folder, candidate_name, candidate_bytes)
         receipt["candidate_drive_file_id"] = candidate_id
-        receipt["candidate_sha256"] = hashlib.sha256(candidate_bytes).hexdigest()
+        # Match the local receiver's canonical-object digest. Drive transport
+        # separately verifies the uploaded bytes (including the final newline).
+        receipt["candidate_sha256"] = hashlib.sha256(canonical(candidate)).hexdigest()
         receipt_bytes = canonical(receipt) + b"\n"
         receipt_id = drive.put_verified(receipt_folder, receipt_name, receipt_bytes)
         out = Path(args.output_dir)
