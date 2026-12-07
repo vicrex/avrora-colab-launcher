@@ -4,13 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "local (no auth) or colab (authorized CPU only)"
+        description: "local, colab, or TEST_ONLY Drive-to-local handoff smoke"
         required: true
         type: choice
         default: local
         options:
           - local
           - colab
+          - e2e-test
+      test_event_file_id:
+        description: "Drive file ID for an explicitly TEST_ONLY synthetic loss fixture"
+        required: false
+        type: string
+        default: ""
   # Hourly schedule; only performs remote Colab work AFTER enabling the repository variable.
   schedule:
     - cron: "7 * * * *"
@@ -56,7 +62,7 @@ jobs:
   safety-smoke:
     # Pushes to the fallback routing contract run OFFLINE checks only.
     # RUN_REMOTE remains false for push: no Colab/credentials/new trading.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'push' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && inputs.mode != 'e2e-test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -111,6 +117,45 @@ jobs:
           if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
             rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
           fi
+
+  cloud-local-feedback-e2e:
+    name: TEST_ONLY Drive cloud-to-local feedback smoke
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'e2e-test' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REAL: "OFF"
+      HOLDOUT: "SEALED"
+      AVRORA_TEST_EVENT_FILE_ID: ${{ inputs.test_event_file_id }}
+      AVRORA_E2E_CANDIDATE_FOLDER_ID: "1cj2JnnyYT554wCFbrbxT3cVPp69kJgAr"
+      AVRORA_E2E_RECEIPT_FOLDER_ID: "13AuKzQ2Ef0H8g7N3n6kRzDq88tuU4x4-"
+      AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Drive API client dependencies
+        run: python -m pip install --disable-pip-version-check -q google-auth requests
+      - name: Verify the fail-closed TEST_ONLY feedback contract
+        run: python -m unittest discover -s tests -p 'test_avrora_cloud_feedback.py' -v
+      - name: Read one TEST_ONLY event and return candidate plus Drive SHA receipt
+        env:
+          EVENT_FILE_ID: ${{ inputs.test_event_file_id }}
+        run: |
+          set -euo pipefail
+          test -n "$EVENT_FILE_ID"
+          python tools/avrora_cloud_feedback.py \
+            --event-file-id "$EVENT_FILE_ID" \
+            --output-dir e2e_output
+      - name: Preserve only TEST_ONLY candidate and receipt
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: avrora-cloud-local-e2e-${{ github.run_id }}
+          path: e2e_output/
+          if-no-files-found: ignore
+          retention-days: 3
 
   capture-forward-m15:
     name: Public Bybit M15 transport (no trading/strategy)
