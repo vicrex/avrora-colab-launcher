@@ -118,8 +118,10 @@ class DriveApi:
         validate_event(raw)
         return raw
 
-    def put_verified(self, folder_id: str, name: str, data: bytes) -> str:
-        if not folder_id or not name.startswith("AVRORA_E2E_TEST_") or len(data) > MAX_PACKAGE_BYTES:
+    def put_verified(self, folder_id: str, name: str, data: bytes, *, prefix="AVRORA_E2E_TEST_") -> str:
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", folder_id)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,240}", name)
+                or not name.startswith(prefix) or len(data) > MAX_PACKAGE_BYTES):
             raise ValueError("BLOCKED_E2E_DRIVE_WRITE_INPUT")
         query = f"name = '{name}' and '{folder_id}' in parents and trashed = false"
         listing = self.requests.get(self.api, params={"q": query, "pageSize": 10,

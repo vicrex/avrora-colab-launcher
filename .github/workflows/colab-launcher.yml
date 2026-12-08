@@ -67,6 +67,27 @@ jobs:
       - name: Review recorded SIM losses and verify Drive readback
         run: python -m tools.avrora_loss_review_drive
 
+  raw-desktop-ack:
+    name: Verify uploaded RAW segments
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'loss-review') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REAL: "OFF"
+      HOLDOUT: "SEALED"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Drive client
+        run: python -m pip install --disable-pip-version-check -q google-auth requests
+      - name: Verify RAW and write signed receipts
+        env:
+          AVRORA_PRIVATE_DRIVE_ADC_JSON_B64: ${{ secrets.AVRORA_PRIVATE_DRIVE_ADC_JSON_B64 }}
+          AVRORA_RAW_ACK_KEY_HEX: ${{ secrets.AVRORA_RAW_ACK_KEY_HEX }}
+        run: python -m tools.avrora_raw_desktop_ack
+
   # Reconciled fallback on the EXISTING hourly cron (no new timer).
   # The sweep validates the public aggregate + private Drive ACK for each hour.
   # Missing or malformed proofs fail closed; GAS-completed hours are not repeated.
