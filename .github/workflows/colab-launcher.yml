@@ -12,6 +12,7 @@ on:
           - local
           - colab
           - e2e-test
+          - loss-review
       test_event_file_id:
         description: "Drive file ID for an explicitly TEST_ONLY synthetic loss fixture"
         required: false
@@ -45,6 +46,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  working-sim-loss-review:
+    name: Working SIM loss evidence review
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'loss-review') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      REAL: "OFF"
+      HOLDOUT: "SEALED"
+      AVRORA_PRIVATE_DRIVE_ADC_JSON_B64: ${{ secrets.AVRORA_PRIVATE_DRIVE_ADC_JSON_B64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Drive client
+        run: python -m pip install --disable-pip-version-check -q google-auth requests
+      - name: Verify loss review checks
+        run: python -m unittest tests.test_avrora_loss_review -v
+      - name: Review recorded SIM losses and verify Drive readback
+        run: python -m tools.avrora_loss_review_drive
+
   # Reconciled fallback on the EXISTING hourly cron (no new timer).
   # The sweep validates the public aggregate + private Drive ACK for each hour.
   # Missing or malformed proofs fail closed; GAS-completed hours are not repeated.
