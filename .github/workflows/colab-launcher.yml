@@ -66,6 +66,10 @@ jobs:
         run: python -m unittest tests.test_avrora_loss_review -v
       - name: Review recorded SIM losses and verify Drive readback
         run: python -m tools.avrora_loss_review_drive
+      - name: Decide whether a Momentum variant qualifies for Shadow SIM
+        env:
+          AVRORA_RAW_ACK_KEY_HEX: ${{ secrets.AVRORA_RAW_ACK_KEY_HEX }}
+        run: python -m tools.avrora_momentum_shadow
 
   raw-desktop-ack:
     name: Verify uploaded RAW segments
