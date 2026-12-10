@@ -1,8 +1,8 @@
-name: PsyAI Relex V3 native smoke recovery and training
+name: PsyAI Relex V3 corrected native training
 on:
   push:
     branches: [psyai-relex-v3-fix-20261210]
-    paths: ['.github/psyai-relex-v3-fix.once']
+    paths: ['.github/psyai-relex-v3-train.once']
 permissions:
   actions: read
   contents: write
@@ -24,7 +24,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: vicrex/PSYAI_PROFESSIONAL
-          ref: a54c8802fd93fcfc1c9bfd455afb4fbb1a39e8b3
+          ref: 68105a2001c9fb5299bb47aa8e3bd1b67bf96cb2
           path: private_psyai
           fetch-depth: 1
           persist-credentials: false
