@@ -1,0 +1,163 @@
+name: PsyAI GPU adaptation 2000 one-shot
+on:
+  push:
+    branches: [psyai-gliner-training-2000-20261210]
+    paths: ['.github/psyai-gliner-training-2000-20261210.once']
+permissions:
+  contents: read
+concurrency:
+  group: psyai-colab-cpu-global-nonparallel
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Checkout pinned private synthetic research code
+        uses: actions/checkout@v4
+        with:
+          repository: vicrex/PSYAI_PROFESSIONAL
+          ref: 88a775061b1931765ebc3d473cf72edd90999e47
+          path: private_psyai
+          fetch-depth: 1
+          persist-credentials: false
+          ssh-key: ${{ secrets.PSYAI_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
+      - name: Validate all 2400 synthetic records and notebook before allocating GPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p delivery
+          python - <<'PY'
+          import json, pathlib, hashlib
+          p=pathlib.Path("private_psyai/tools/psyai_gliner_gpu_pilot.py")
+          s=p.read_text()
+          compile(s,str(p),"exec")
+          ns={"__name__":"dataset_validation"}
+          exec(compile(s,str(p),"exec"),ns)
+          data=ns["build_data"]()
+          manifest=ns["stats"](data)
+          assert [manifest[k]["examples"] for k in ("train","validation","test")]==[2000,200,200]
+          assert all(len(manifest[k]["labels"])==12 for k in manifest)
+          assert manifest["train"]["positive_relations"]==400 and manifest["train"]["relation_negative_rows"]==400
+          old=json.loads(pathlib.Path("private_psyai/tests/fixtures/sge_gliner_ru_dev_36_20261209.json").read_text())["cases"]
+          assert not {c["text"] for c in old}&{c["text"] for cs in data.values() for c in cs}
+          nb=pathlib.Path("private_psyai/notebooks/PsyAI_GLiNER_Training_2000.ipynb")
+          n=json.loads(nb.read_text())
+          assert n["nbformat"]==4
+          for c in n["cells"]:
+              if c["cell_type"]=="code":compile("".join(c["source"]),"notebook_cell","exec")
+          assert s in json.loads(json.dumps({"source":s}))["source"]
+          guard='if __name__=="__main__":raise SystemExit(main())'
+          assert s.count(guard)==1
+          remote=s.replace(guard,"")+pathlib.Path("tools/psyai_gliner_training_package.py").read_text()
+          compile(remote,"remote_train.py","exec")
+          pathlib.Path("remote_train.py").write_text(remote)
+          pathlib.Path("delivery/dataset_manifest.json").write_text(json.dumps(manifest,indent=2))
+          print("VALIDATED_SYNTHETIC_COUNTS",2000,200,200)
+          print("PRIVATE_PILOT_SHA256",hashlib.sha256(s.encode()).hexdigest())
+          PY
+          rm -rf private_psyai
+      - name: Reuse existing Colab authorization
+        env:
+          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+        run: python tools/write_adc.py
+      - name: Install pinned transport
+        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4'
+      - name: Request T4 GPU and run two-model training sequentially
+        id: train
+        shell: bash
+        run: |
+          set +e
+          colab --auth=adc run --gpu T4 --keep -s psyai-gliner-2000-${GITHUB_RUN_ID} --timeout 7200 remote_train.py --epochs 3 --models boundary relex > private_train.log 2>&1
+          rc=$?
+          set -e
+          export TRAIN_EXIT="$rc"
+          python - <<'PY'
+          import json,os,pathlib,re
+          p=pathlib.Path("private_train.log")
+          s=p.read_text(errors="replace") if p.exists() else ""
+          lines=[x.split("PILOT_PUBLIC_RECEIPT=",1)[1] for x in s.splitlines() if x.startswith("PILOT_PUBLIC_RECEIPT=")]
+          if len(lines)==1:
+              obj=json.loads(lines[0])
+              pathlib.Path("delivery/results.json").write_text(json.dumps(obj,indent=2))
+              print("PILOT_AGGREGATE="+json.dumps(obj,ensure_ascii=True,separators=(",",":")))
+          else:
+              low=s.lower()
+              reason="NO_COMPLETED_TRAINING_RECEIPT"
+              if re.search(r"quota|resource.exhausted|quota.exceeded|exceeded.*limit",low):reason="COLAB_QUOTA_OR_RESOURCE_LIMIT"
+              elif re.search(r"failed to assign|accelerator.*unavailable|status.*412|http 412",low):reason="COLAB_GPU_ASSIGNMENT_REJECTED"
+              elif "cuda_not_available" in low:reason="CUDA_NOT_AVAILABLE"
+              elif "gpu_memory_below_pilot_gate" in low:reason="GPU_MEMORY_BELOW_PILOT_GATE"
+              else:
+                  # Only expose bounded stage markers, no source lines or credentials.
+                  for x in s.splitlines():
+                      if x.startswith(("GPU ","DATASET_VALIDATED ","PILOT_BASELINE ","PILOT_FINISHED ")):
+                          print(x[:500])
+              obj={"status":"BLOCKED_OR_INCOMPLETE","reason":reason,"exit":os.environ["TRAIN_EXIT"]}
+              pathlib.Path("delivery/results.json").write_text(json.dumps(obj))
+              print(json.dumps(obj))
+          PY
+      - name: Retrieve encrypted successful model exports and verify checksum
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,os
+          p=pathlib.Path("delivery/results.json")
+          if not p.exists():raise SystemExit(0)
+          r=json.loads(p.read_text())
+          for m in r.get("models",[]):
+              if m["status"]!="COMPLETED_SYNTHETIC_DIAGNOSTIC":continue
+              kind=m["kind"]
+              assert kind in ("boundary","relex")
+              target=pathlib.Path("delivery")/("psyai_"+kind+".enc")
+              proc=subprocess.run(["colab","--auth=adc","download","-s","psyai-gliner-2000-"+os.environ["GITHUB_RUN_ID"],"/content/psyai_"+kind+".enc",str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=900)
+              if proc.returncode!=0 or not target.exists():
+                  target.unlink(missing_ok=True);m["delivery_status"]="DOWNLOAD_FAILED";continue
+              h=hashlib.sha256()
+              with target.open("rb") as f:
+                  for chunk in iter(lambda:f.read(8*1024*1024),b""):h.update(chunk)
+              if h.hexdigest()!=m["download_sha256"] or target.stat().st_size!=m["download_bytes"]:
+                  target.unlink();m["delivery_status"]="HASH_MISMATCH";continue
+              m["delivery_status"]="VERIFIED_ENCRYPTED_EXPORT"
+              print("VERIFIED_ENCRYPTED_EXPORT",kind,target.stat().st_size,h.hexdigest())
+          p.write_text(json.dumps(r,indent=2))
+          PY
+      - name: Release only this training runtime
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+            colab --auth=adc stop -s psyai-gliner-2000-${GITHUB_RUN_ID} >/dev/null 2>&1 || true
+            rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+          fi
+          rm -rf private_psyai remote_train.py private_train.log
+      - name: Publish metrics and encrypted owner-only artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psyai-gliner-training-${{ github.run_id }}
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: warn
+          compression-level: 0
+      - name: Fail closed unless both models and exports verified
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          p=pathlib.Path("delivery/results.json")
+          assert p.exists()
+          r=json.loads(p.read_text())
+          assert r["status"]=="COMPLETED",r.get("reason",r["status"])
+          assert len(r["models"])==2 and all(m["status"]=="COMPLETED_SYNTHETIC_DIAGNOSTIC" and m.get("delivery_status")=="VERIFIED_ENCRYPTED_EXPORT" for m in r["models"])
+          print("BOTH_GPU_TRAINED_MODELS_EXPORTED")
+          PY
