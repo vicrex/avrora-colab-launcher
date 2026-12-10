@@ -2,7 +2,7 @@ name: PsyAI Relex V4 targeted training
 on:
   push:
     branches: [psyai-relex-v4-hard-errors-20261210]
-    paths: ['.github/psyai-relex-v4.once']
+    paths: ['.github/psyai-relex-v4-retry.once']
 permissions:
   actions: read
   contents: write
@@ -35,6 +35,25 @@ jobs:
           set -euo pipefail
           python tools/psyai_prepare_v4.py
           rm -rf private_psyai
+      - name: Reuse existing Colab authorization
+        env:
+          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+        run: python tools/write_adc.py
+      - name: Install pinned transport and encryption
+        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4' 'cryptography==46.0.5' requests
+      - name: Check existing server sessions and allocate T4 once
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          import subprocess
+          p=subprocess.run(["colab","--auth=adc","sessions"],capture_output=True,text=True,timeout=90)
+          assert p.returncode==0, "SERVER_SESSION_INVENTORY_FAILED"
+          rows=[line for line in p.stdout.splitlines() if "Hardware:" in line and "Variant:" in line]
+          print("ACTIVE_SERVER_ASSIGNMENTS="+str(len(rows)),flush=True)
+          print("ACTIVE_SERVER_GPU="+str(sum("Variant: GPU" in x for x in rows)),flush=True)
+          assert not rows, "ACTIVE_ASSIGNMENTS_PRESENT; no other sessions will be stopped"
+          PY
+          colab --auth=adc new --gpu T4 -s "psyai-v4-${GITHUB_RUN_ID}"
       - name: Recover exact encrypted V3 artifact with scoped token
         env:
           GH_TOKEN: ${{ github.token }}
@@ -93,20 +112,13 @@ jobs:
           test "$(wc -c < aes.bin)" = 32
           rm -f ephemeral.pem ephemeral.pub wrapped.bin response.json response.b64 request.json
           echo 'ARCHIVE_KEY_RECEIVED_NO_OWNER_PEM'
-      - name: Reuse existing Colab authorization
-        env:
-          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
-        run: python tools/write_adc.py
-      - name: Install pinned transport and encryption
-        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4' 'cryptography==46.0.5' requests
-      - name: Allocate T4 and verify exact V3 in remote runtime
+      - name: Transfer and verify exact V3 in allocated remote runtime
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
           session="psyai-v4-${GITHUB_RUN_ID}"
-          colab --auth=adc new --gpu T4 -s "$session"
           python - <<'PY'
           import requests,os,json,base64,hashlib
           from pathlib import Path
