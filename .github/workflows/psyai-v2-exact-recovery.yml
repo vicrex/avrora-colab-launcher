@@ -1,0 +1,104 @@
+name: PsyAI exact V2 artifact recovery
+on:
+  push:
+    branches: [psyai-v2-exact-recovery-20261210]
+    paths: ['.github/psyai-v2-exact-recovery.once']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Fetch exact archive by artifact ID using scoped token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/psyai-v2"
+          cd "$RUNNER_TEMP/psyai-v2"
+          curl --fail --silent --show-error --location --retry 3 --max-time 240 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/vicrex/avrora-colab-launcher/actions/artifacts/16364638573/zip -o v2.zip
+          echo '685b9b1496ae50fa6cf13c349b85eac7254bb7063ea0c34e231c556bab038ea6  v2.zip' | sha256sum -c
+          python - <<'PY'
+          import zipfile,hashlib,shutil
+          with zipfile.ZipFile("v2.zip") as z:
+              m=[i for i in z.infolist() if i.filename=="psyai_relex.enc"]
+              assert len(m)==1 and m[0].file_size==1295280036
+              with z.open(m[0]) as src,open("v2.enc","wb") as dst:shutil.copyfileobj(src,dst,8*1024*1024)
+          with open("v2.enc","rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()=="8393b46142ec5f89fb2d57fe984425ec62528382e5c5a980f1384cd907271394"
+          print("V2_ARCHIVE_AND_ENCRYPTED_PAYLOAD_VERIFIED")
+          PY
+      - name: Publish ephemeral public key, then accept encrypted owner key envelope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/psyai-v2"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out ephemeral.pem 2>/dev/null
+          openssl pkey -in ephemeral.pem -pubout -out ephemeral.pub
+          pubpath=".github/recovery/${GITHUB_RUN_ID}.pub"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$pubpath" -f message="Recovery ephemeral public key $GITHUB_RUN_ID" -f branch="psyai-v2-exact-recovery-20261210" -f content="$(base64 -w0 ephemeral.pub)" --silent
+          echo "PUBLIC_KEY_READY $pubpath"
+          envelope=".github/recovery/${GITHUB_RUN_ID}.envelope.json"
+          for i in $(seq 1 72); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$envelope?ref=psyai-v2-exact-recovery-20261210" --jq .content > envelope.b64 2>/dev/null; then
+              base64 -d envelope.b64 > envelope.json
+              break
+            fi
+            sleep 10
+          done
+          test -s envelope.json
+          python - <<'PY'
+          import base64,json,subprocess
+          from pathlib import Path
+          o=json.loads(Path("envelope.json").read_text())
+          assert o["version"]==1
+          Path("wrapped.bin").write_bytes(base64.b64decode(o["wrapped"],validate=True))
+          subprocess.run(["openssl","pkeyutl","-decrypt","-inkey","ephemeral.pem","-in","wrapped.bin","-out","key.bin","-pkeyopt","rsa_padding_mode:oaep","-pkeyopt","rsa_oaep_md:sha256","-pkeyopt","rsa_mgf1_md:sha256"],check=True)
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          b=AESGCM(Path("key.bin").read_bytes()).decrypt(base64.b64decode(o["nonce"]),base64.b64decode(o["ciphertext"]),None)
+          Path("owner.pem").write_bytes(b)
+          for f in ("ephemeral.pem","key.bin","wrapped.bin","envelope.json","envelope.b64"):Path(f).unlink(missing_ok=True)
+          PY
+      - name: Authenticate encrypted payload and attest four exact V2 files
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/psyai-v2"
+          python - <<'PY'
+          import hashlib,struct,zipfile,shutil,json
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization,hashes
+          from cryptography.hazmat.primitives.asymmetric import padding
+          from cryptography.hazmat.primitives.ciphers import Cipher,algorithms,modes
+          key=serialization.load_pem_private_key(Path("owner.pem").read_bytes(),password=None)
+          Path("owner.pem").unlink()
+          p=Path("v2.enc")
+          with p.open("rb") as f:
+              assert f.read(8)==b"PSYAIE01"
+              n=struct.unpack(">H",f.read(2))[0]; assert n==384
+              secret=key.decrypt(f.read(n),padding.OAEP(mgf=padding.MGF1(hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+              nonce=f.read(12); start=f.tell();end=p.stat().st_size-16
+              f.seek(end);tag=f.read(16);f.seek(start)
+              d=Cipher(algorithms.AES(secret),modes.GCM(nonce,tag)).decryptor()
+              with open("plain.zip","wb") as out:
+                  remaining=end-start
+                  while remaining:
+                      b=f.read(min(remaining,8*1024*1024));assert b;remaining-=len(b);out.write(d.update(b))
+                  out.write(d.finalize())
+          expected={"model.safetensors":"3726f16da831cea7f5656ffcc5b187be5715df10fc819a0120542445f23cbbe1","tokenizer_config.json":"03c500010381262d3cdc30986a190ed419591bf2f2435b988c7699aa0c7026d1","tokenizer.json":"c2da3b8f8664e805d7e88475817e0ce67055725db8baee653f17b360f9494b62","gliner_config.json":"6ae1e41a020d91aaa7f1d7c14d077f39149ba2c48fe35e5a52efeee21efe693d"}
+          verified={}
+          with zipfile.ZipFile("plain.zip") as z:
+              for name,digest in expected.items():
+                  m=[i for i in z.infolist() if i.filename=="relex/model/"+name];assert len(m)==1
+                  with z.open(m[0]) as f: got=hashlib.file_digest(f,"sha256").hexdigest()
+                  assert got==digest,name
+                  verified[name]=got
+          print("V2_EXACT_RECOVERY="+json.dumps({"status":"VERIFIED","files":verified,"retrained":False,"gpu_allocated":False},separators=(",",":")))
+          Path("plain.zip").unlink()
+          PY
+      - name: Delete all temporary recovery material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/psyai-v2"
