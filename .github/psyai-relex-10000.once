@@ -1,0 +1,1 @@
+Explicit user request: fit GLiNER-Relex on 10000 audited synthetic candidate windows from exact V2, one fit using completed pilot selection, 500+500 heldout; no real client cases or product acceptance claim. Do not start a parallel GPU session.
