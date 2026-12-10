@@ -35,7 +35,17 @@ encrypt(archive,Path("/content/v4.enc"));archive.unlink()
 m=split_export("/content/v4.enc")
 print("V4_EXPORT="+json.dumps(m,separators=(",",":")),flush=True)
 # Full result is persisted inside encrypted model, public logs carry aggregate metrics only.
-print("V4_RECEIPT="+json.dumps({k:v for k,v in r.items() if k not in ("mining","native_smoke")}|{"mining":{k:v for k,v in r["mining"].items() if k!="groups"}},ensure_ascii=True,separators=(",",":")),flush=True)
+def slim(m):
+    return {k:m[k] for k in ("ner","causes","causes_untyped","coverage","negative_windows","false_cause_windows","false_cause_rate","thresholds","synthetic_cases")}
+receipt={k:r[k] for k in ("status","scope","product_acceptance","independent_review","source_weight_sha256","gpu","runtime","fresh_challenge","epochs","steps","training_seconds","elapsed_seconds","decision_on_validation","quality")}
+receipt["mining"]={k:v for k,v in r["mining"].items() if k!="groups"}
+receipt["mining"]["groups"]={k:{q:v[q] for q in ("requested","actual")} for k,v in r["mining"]["groups"].items()}
+receipt["candidate"]={k:r["candidate"][k] for k in ("epoch","step","sha256")}
+receipt["candidate"]["thresholds"]=r["candidate"]["choice"]["thresholds"]
+receipt["baseline_thresholds"]=r["baseline_choice"]["thresholds"]
+for key in ("v3_fixed","v3_calibrated","v4"):
+    receipt[key]={k:slim(v) for k,v in r[key].items()}
+print("V4_RECEIPT="+json.dumps(receipt,ensure_ascii=True,separators=(",",":")),flush=True)
 ''')
 for c in nb["cells"]:
     if c["cell_type"]=="code":compile("".join(c["source"]),"v4_cell","exec")
