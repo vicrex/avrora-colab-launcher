@@ -1,0 +1,250 @@
+name: PsyAI Relex V4 targeted training
+on:
+  push:
+    branches: [psyai-relex-v4-hard-errors-20261210]
+    paths: ['.github/psyai-relex-v4.once']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: psyai-relex-v4-single
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Checkout pinned private research notebook
+        uses: actions/checkout@v4
+        with:
+          repository: vicrex/PSYAI_PROFESSIONAL
+          ref: e60d80b86237212bf391368c0bfb629062273742
+          path: private_psyai
+          fetch-depth: 1
+          persist-credentials: false
+          ssh-key: ${{ secrets.PSYAI_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
+      - name: Validate pinned V4 corpus and embedded source before GPU
+        run: |
+          set -euo pipefail
+          python tools/psyai_prepare_v4.py
+          rm -rf private_psyai
+      - name: Recover exact encrypted V3 artifact with scoped token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/psyai-v4"
+          cd "$RUNNER_TEMP/psyai-v4"
+          curl --fail --silent --show-error --location --retry 2 --max-time 240 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/vicrex/avrora-colab-launcher/actions/artifacts/16384349425/zip -o v2.zip
+          echo '8fad02c5c1491085b35b4b9e5ba7a2491082ee91976021c2397e25975e462966  v2.zip' | sha256sum -c
+          python - <<'PY'
+          import zipfile,hashlib,shutil
+          with zipfile.ZipFile("v2.zip") as z:
+              m=[i for i in z.infolist() if i.filename=="v3_model.enc"]
+              assert len(m)==1 and m[0].file_size==1315943288
+              with z.open(m[0]) as src,open("v2.enc","wb") as dst:shutil.copyfileobj(src,dst,8*1024*1024)
+          with open("v2.enc","rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()=="eeb078accd7dac14904d5fdcc82c72990821afe21f600688e4a395364fd3d8ec"
+          print("V3_ARTIFACT_IDENTITY_PASS")
+          PY
+      - name: Receive one archive-specific key via run-bound RSA envelope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/psyai-v4"
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out ephemeral.pem 2>/dev/null
+          openssl pkey -in ephemeral.pem -pubout -out ephemeral.pub
+          python - <<'PY'
+          import struct,json,base64,os
+          from pathlib import Path
+          with open("v2.enc","rb") as f:
+              assert f.read(8)==b"PSYAIE01";n=struct.unpack(">H",f.read(2))[0];assert n==384
+              wrapped=f.read(n)
+          Path("request.json").write_text(json.dumps({"version":1,"run_id":os.environ["GITHUB_RUN_ID"],"artifact_id":16384349425,"enc_sha256":"eeb078accd7dac14904d5fdcc82c72990821afe21f600688e4a395364fd3d8ec","public_key":Path("ephemeral.pub").read_text(),"old_wrapped":base64.b64encode(wrapped).decode()}))
+          PY
+          req=".github/v4-key/${GITHUB_RUN_ID}.request.json"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$req" -f message="V4 archive-specific key request $GITHUB_RUN_ID" -f branch="psyai-relex-v4-hard-errors-20261210" -f content="$(base64 -w0 request.json)" --silent
+          echo "V4_KEY_REQUEST_READY $req"
+          response=".github/v4-key/${GITHUB_RUN_ID}.response.json"
+          for i in $(seq 1 60); do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$response?ref=psyai-relex-v4-hard-errors-20261210" --jq .content > response.b64 2>/dev/null; then
+              base64 -d response.b64 > response.json
+              break
+            fi
+            sleep 10
+          done
+          test -s response.json
+          python - <<'PY'
+          import json,base64,os
+          from pathlib import Path
+          o=json.loads(Path("response.json").read_text());assert o["version"]==1 and o["run_id"]==os.environ["GITHUB_RUN_ID"] and o["enc_sha256"]=="eeb078accd7dac14904d5fdcc82c72990821afe21f600688e4a395364fd3d8ec"
+          Path("wrapped.bin").write_bytes(base64.b64decode(o["wrapped"],validate=True))
+          PY
+          openssl pkeyutl -decrypt -inkey ephemeral.pem -in wrapped.bin -out aes.bin -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256
+          test "$(wc -c < aes.bin)" = 32
+          rm -f ephemeral.pem ephemeral.pub wrapped.bin response.json response.b64 request.json
+          echo 'ARCHIVE_KEY_RECEIVED_NO_OWNER_PEM'
+      - name: Reuse existing Colab authorization
+        env:
+          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+        run: python tools/write_adc.py
+      - name: Install pinned transport and encryption
+        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4' 'cryptography==46.0.5' requests
+      - name: Allocate T4 and verify exact V3 in remote runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          session="psyai-v4-${GITHUB_RUN_ID}"
+          colab --auth=adc new --gpu T4 -s "$session"
+          python - <<'PY'
+          import requests,os,json,base64,hashlib
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"psyai-v4"
+          # Do not log the signed URL or the symmetric key.
+          res=requests.get("https://api.github.com/repos/vicrex/avrora-colab-launcher/actions/artifacts/16384349425/zip",headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json"},allow_redirects=False,timeout=30)
+          assert res.status_code==302 and res.headers["Location"].startswith("https://")
+          (p/"access.json").write_text(json.dumps({"mode":"url","url":res.headers["Location"],"aes":base64.b64encode((p/"aes.bin").read_bytes()).decode()}))
+          PY
+          p="$RUNNER_TEMP/psyai-v4"
+          colab --auth=adc upload -s "$session" "$p/access.json" /content/v4_access.json >/dev/null 2>&1
+          colab --auth=adc exec -s "$session" -f tools/psyai_v4_bootstrap.py --timeout 360 > "$p/bootstrap.log" 2>&1 || true
+          if ! grep -q '^V4_BOOTSTRAP_READY' "$p/bootstrap.log"; then
+            echo "DIRECT_TRANSFER_FAILED_TRY_CHECKSUM_PARTS"
+            python - <<'PY'
+          import os,subprocess,hashlib,json,base64
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"psyai-v4";session="psyai-v4-"+os.environ["GITHUB_RUN_ID"];parts=[]
+          with (p/"v2.enc").open("rb") as f:
+              for i,data in enumerate(iter(lambda:f.read(16*1024*1024),b"")):
+                  name=f"v2in.part{i:03d}";local=p/name;local.write_bytes(data)
+                  for attempt in range(3):
+                      try:
+                          ret=subprocess.run(["colab","--auth=adc","upload","-s",session,str(local),"/content/"+name],capture_output=True,timeout=120)
+                          if ret.returncode==0:break
+                      except subprocess.TimeoutExpired:pass
+                  else:raise RuntimeError("INPUT_PART_UPLOAD_FAILED")
+                  local.unlink();parts.append({"size":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+                  if i%10==0:print("INPUT_PART_UPLOADED",i+1,flush=True)
+          (p/"access.json").write_text(json.dumps({"mode":"parts","parts":parts,"aes":base64.b64encode((p/"aes.bin").read_bytes()).decode()}))
+          PY
+            colab --auth=adc upload -s "$session" "$p/access.json" /content/v4_access.json >/dev/null 2>&1
+            colab --auth=adc exec -s "$session" -f tools/psyai_v4_bootstrap.py --timeout 360 > "$p/bootstrap.log" 2>&1 || true
+          fi
+          rm -f "$p/access.json" "$p/aes.bin" "$p/v2.zip" "$p/v2.enc"
+          if ! grep -q '^V4_BOOTSTRAP_READY' "$p/bootstrap.log"; then
+            grep -E '^V4_BOOTSTRAP_FAILURE=' "$p/bootstrap.log" || true
+            exit 1
+          fi
+          echo V4_BOOTSTRAP_READY
+      - name: Execute V4 notebook once and require aggregate receipt
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/psyai-v4"
+          colab --auth=adc exec -s "psyai-v4-${GITHUB_RUN_ID}" -f v4_run.ipynb --timeout 7200 > "$p/train.log" 2>&1 || true
+          python - <<'PY'
+          import os,json,pathlib
+          p=pathlib.Path(os.environ["RUNNER_TEMP"])/"psyai-v4"
+          log=(p/"train.log").read_text(errors="replace")
+          for marker,name in [("V4_EXPORT=","parts.json"),("V4_RECEIPT=","results.json")]:
+              lines=[s.split(marker,1)[1] for s in log.splitlines() if s.startswith(marker)]
+              if len(lines)!=1:
+                  nb=pathlib.Path("v4_run_output.ipynb")
+                  if nb.exists():
+                      j=json.loads(nb.read_text())
+                      print("V4_CELL_ERROR_CLASSES",[(i,o.get("ename")) for i,c in enumerate(j["cells"]) for o in c.get("outputs",[]) if o.get("output_type")=="error"])
+                  raise RuntimeError("V4_MISSING_RECEIPT")
+              pathlib.Path("delivery",name).write_text(json.dumps(json.loads(lines[0]),indent=2))
+          r=json.loads(pathlib.Path("delivery/results.json").read_text())
+          assert r["status"]=="COMPLETED_SYNTHETIC_V4" and r["epochs"]==2 and not r["product_acceptance"]
+          n=json.loads(pathlib.Path("v4_run_output.ipynb").read_text())
+          assert not any(o.get("output_type")=="error" for c in n["cells"] for o in c.get("outputs",[]))
+          print("V4_AGGREGATE="+json.dumps(r,separators=(",",":")))
+          PY
+      - name: Retrieve verified encrypted model parts and protect executed notebook
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,os,sys
+          sys.path.insert(0,"tools")
+          from psyai_v3_export import encrypt,sha
+          manifest=json.loads(pathlib.Path("delivery/parts.json").read_text())
+          target=pathlib.Path("delivery/v4_model.enc");session="psyai-v4-"+os.environ["GITHUB_RUN_ID"]
+          h=hashlib.sha256()
+          try:
+              with target.open("wb") as w:
+                  for i,part in enumerate(manifest["parts"]):
+                      name=f"v3.part{i:03d}";assert part["name"]==name and 0<part["size"]<=64*1024*1024
+                      tmp=pathlib.Path(name)
+                      for attempt in range(3):
+                          tmp.unlink(missing_ok=True)
+                          try:
+                              q=subprocess.run(["colab","--auth=adc","download","-s",session,"/content/"+name,str(tmp)],capture_output=True,timeout=180)
+                              if q.returncode==0 and tmp.exists() and tmp.stat().st_size==part["size"] and sha(tmp)==part["sha256"]:break
+                          except subprocess.TimeoutExpired:pass
+                      else:raise RuntimeError("EXPORT_PART_FAILED")
+                      data=tmp.read_bytes();w.write(data);h.update(data);tmp.unlink()
+                      print("V4_PART_VERIFIED",i+1,len(manifest["parts"]),flush=True)
+              assert target.stat().st_size==manifest["size"] and h.hexdigest()==manifest["sha256"]
+              encrypt("v4_run_output.ipynb","delivery/v4_executed.ipynb.enc")
+              receipt={"status":"VERIFIED_ENCRYPTED_EXPORT","model_sha256":sha(target),"notebook_sha256":sha("delivery/v4_executed.ipynb.enc")}
+              pathlib.Path("delivery/export_receipt.json").write_text(json.dumps(receipt,indent=2))
+              print("V4_EXPORT_VERIFIED="+json.dumps(receipt,separators=(",",":")))
+          except Exception:
+              target.unlink(missing_ok=True);raise
+          PY
+      - name: Preserve partial metrics and executed notebook even on failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          mkdir -p delivery
+          if [ -f v4_run_output.ipynb ]; then
+            python - <<'PY'
+          import sys
+          sys.path.insert(0,"tools")
+          from psyai_v3_export import encrypt
+          encrypt("v4_run_output.ipynb","delivery/v4_failed_executed.ipynb.enc")
+          PY
+          fi
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+            : # Partial raw results remain private.
+          fi
+      - name: Stop only this Colab session and erase temporary files
+        if: always()
+        run: |
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+            colab --auth=adc stop -s "psyai-v4-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true
+            rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+          fi
+          rm -rf "$RUNNER_TEMP/psyai-v4" private_psyai v4_run.ipynb v4_run_output.ipynb
+      - name: Publish aggregate metrics and encrypted owner artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psyai-relex-v4-${{ github.run_id }}
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: warn
+          compression-level: 0
+      - name: Fail closed unless V4 fit and encrypted export verified
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          p=pathlib.Path("delivery")
+          r=json.loads((p/"results.json").read_text());e=json.loads((p/"export_receipt.json").read_text())
+          assert r["status"]=="COMPLETED_SYNTHETIC_V4" and not r["product_acceptance"]
+          assert r["source_weight_sha256"]=="f3b77b635b8e37d4680ccce63d833ce9ab70fc48310f1eab892569e593880047"
+          assert r["epochs"]==2 and e["status"]=="VERIFIED_ENCRYPTED_EXPORT"
+          print("V4_COMPLETE_NOT_EXPERT_ACCEPTANCE")
+          PY
