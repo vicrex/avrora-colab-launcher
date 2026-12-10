@@ -1,0 +1,49 @@
+name: PsyAI 10000 corpus validation only
+on:
+  push:
+    branches: [psyai-relex-corpus-10000-20261210]
+    paths: ['.github/psyai-corpus-10000.once']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: vicrex/PSYAI_PROFESSIONAL
+          ref: a92846bb28071a3df3ad325be42478b25c7b1d44
+          path: private_psyai
+          persist-credentials: false
+          ssh-key: ${{ secrets.PSYAI_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and verify 11000 synthetic windows; do not rent GPU
+        run: |
+          set -euo pipefail
+          python private_psyai/tools/psyai_gliner_v3_corpus_10000.py "$RUNNER_TEMP/corpus_10000"
+          mkdir -p delivery
+          cp "$RUNNER_TEMP/corpus_10000/manifest.json" delivery/
+          python - <<'PY'
+          import json,os,sys,hashlib
+          from pathlib import Path
+          sys.path.insert(0,"private_psyai/tools")
+          import psyai_gliner_v3_corpus_10000 as c
+          root=Path(os.environ["RUNNER_TEMP"])/"corpus_10000"
+          rows={k:json.loads((root/(k+".json")).read_text()) for k in ("train","validation","test")}
+          m=json.loads((root/"manifest.json").read_text())
+          assert c.validate_full(rows)==m["manifest"]
+          # Every train row is a synthetic candidate, never falsely labelled expert-approved.
+          assert not m["independent_review"] and not m["product_acceptance"]
+          print("CORPUS_10000_STRUCTURE_PASS_NOT_EXPERT_REVIEW")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: psyai-corpus-10000-manifest
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: warn
