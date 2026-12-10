@@ -75,14 +75,20 @@ def recover_diagnostic():
                 out.append((c,g,p))
         return out
     def measure(data,threshold):
-        g=set();p=set();neg=collections.Counter()
+        g=set();p=set();neg=collections.Counter();errors=collections.Counter();families={}
         for c,gs,ps in data:
             cid=c["id"];g.update((cid,*x) for x in gs)
-            selected={(x["h"],x["t"]) for x in ps if x["s"]>=threshold}
+            selected={(x["h"],x["t"]) for x in ps if x["s"]>threshold}
             p.update((cid,*x) for x in selected)
+            for h,t in selected-gs:
+                if (t,h) in gs:errors["reversed"]+=1
+                elif not gs:errors["no_gold_relation"]+=1
+                elif any(h[:2]==a[:2] and t[:2]==b[:2] for a,b in gs):errors["wrong_endpoint_type"]+=1
+                else:errors["wrong_endpoint_or_extra_edge"]+=1
+            f=families.setdefault(c["family"],[0,0,0]);f[0]+=len(selected&gs);f[1]+=len(selected-gs);f[2]+=len(gs-selected)
             if c["family"].startswith("relation:") and not gs:
                 neg["rows"]+=1;neg["false_cause_rows"]+=bool(selected)
-        return dict(**metric(g,p),negative_controls=dict(neg))
+        return dict(**metric(g,p),negative_controls=dict(neg),false_positive_breakdown=dict(errors),family_counts={k:dict(tp=v[0],fp=v[1],fn=v[2]) for k,v in families.items()})
     val=cache(rows["validation"])
     grid=[.1,.2,.3,.4,.5,.6,.7,.75,.8,.85,.9,.95]
     sweep=[dict(threshold=t,**measure(val,t)) for t in grid]
@@ -91,9 +97,14 @@ def recover_diagnostic():
     best=max(admissible,key=lambda x:(x["recall"],x["precision"],x["threshold"])) if admissible else None
     old=cache(cases)
     test=cache(rows["test"])
+    direct=score(model,"relex",rows["validation"])["relation"]
+    replay=measure(val,.75)
+    parity=all(direct[k]==replay[k] for k in ("tp","fp","fn"))
+    if not parity:best=None
+    old_direct=score(model,"relex",cases)
     result=dict(status="DEV_ONLY",validation_sweep=sweep,selected=best,
         old_dev_fixed=measure(old,.75),synthetic_test_fixed=measure(test,.75),
-        old_dev_entity=score(model,"relex",cases)["span"],old_dev_counts=dict(rows=len(cases),entities=sum(len(c["entities"]) for c in cases),relations=sum(len(c["relations"]) for c in cases)),
+        validation_direct_fixed=direct,threshold_replay_parity=parity,old_dev_entity=old_direct["span"],old_dev_relation_direct=old_direct["relation"],old_dev_by_label=old_direct["by_label"],old_dev_counts=dict(rows=len(cases),entities=sum(len(c["entities"]) for c in cases),relations=sum(len(c["relations"]) for c in cases)),
         old_dev_selected=measure(old,best["threshold"]) if best else None,synthetic_test_selected=measure(test,best["threshold"]) if best else None)
     # The old 36 and synthetic test have already been seen in prior research; not a new holdout.
     save_json(ROOT/"relex/relation_diagnostic.json",result)
