@@ -25,7 +25,7 @@ def eval_profile(model,cases,lab,name,torch):
  for c in cases:
   txt=c["text"];cid=c["id"]
   with torch.inference_mode():
-   result=model.extract(txt,schema,include_spans=True,include_confidence=True)
+   result=model.extract(txt,schema,include_spans=True,include_confidence=True,overlap_policy="allow")
   if "entities" not in result or "relation_extraction" not in result: raise ValueError("MISSING_OUTPUT_SECTION")
   gold={}
   for e in c["gold_spans"]:
@@ -46,7 +46,7 @@ def eval_profile(model,cases,lab,name,torch):
     for tl in pred.get(t,{"UNLINKED"}):pr.add((cid,(*h,hl),(*t,tl)))
   rows.append(dict(id=cid,entities=sorted([x[1:] for x in ps if x[0]==cid]),relations=sorted([x[1:] for x in pr if x[0]==cid])))
  assert len(gs)==58 and len(gr)==7 and len(cases)==36
- return dict(profile=name,span=metrics(gs,ps),relation=metrics(gr,pr),untyped_relation=metrics(gu,pu),unlinked=unlinked,empty=empty,elapsed=time.monotonic()-start,per_category={l:metrics({x for x in gs if x[-1]==l},{x for x in ps if x[-1]==l}) for l in LABELS},rows=rows)
+ return dict(profile=name,span=metrics(gs,ps),relation=metrics(gr,pr),untyped_relation=metrics(gu,pu),unlinked=unlinked,empty=empty,elapsed=time.monotonic()-start,per_category={l:metrics({x for x in gs if x[-1]==l},{x for x in ps if x[-1]==l}) for l in LABELS})
 def main(cases,fixture_sha):
  t=time.monotonic();receipt=dict(status="FAIL",model=MODEL,revision=REV,fixture_sha256=fixture_sha,profiles=[],stage="install",runtime="colab_cpu",python=platform.python_version())
  try:
