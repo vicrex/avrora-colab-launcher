@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: vicrex/PSYAI_PROFESSIONAL
-          ref: b99cf78665663b91c462b4b45fbcae761255cbc6
+          ref: f246727d94387315892bfb446e574506fc942f9f
           path: private_psyai
           fetch-depth: 1
           persist-credentials: false
