@@ -70,6 +70,33 @@ print("V3_EXPORT="+json.dumps(m,separators=(",",":")),flush=True)
 print("V3_RECEIPT="+json.dumps(r,ensure_ascii=True,separators=(",",":")),flush=True)
 ''')
 setcell(28,"## Экспорт\n\nВыполненный notebook сохраняется средствами Colab CLI. Архивы модели и notebook защищены ключом владельца; SHA-256 частей проверяется при выгрузке. Результат является исследовательским, не релизом PsyAI.")
+
+# Record precise stage/exception information; never silently discard partial measurements.
+# Native callbacks must not receive gold data during scoring.
+for i in [14,16,18,20,22]:
+    src_i="".join(nb["cells"][i]["source"])
+    if i==18:
+        src_i=src_i.replace("for rows in data.values():","print('V3_STAGE native_token_budget',reltypes,flush=True)\n    for rows in data.values():",1)
+        src_i=src_i.replace("rows=data['validation'][:8]","print('V3_STAGE native_parity',reltypes,flush=True)\n    rows=data['validation'][:8]",1)
+        src_i=src_i.replace("collator=model._create_data_collator()","print('V3_STAGE native_pair_targets',reltypes,flush=True)\n    collator=model._create_data_collator()",1)
+        src_i=src_i.replace("model.train();before=","print('V3_STAGE relation_loss_gradient',reltypes,flush=True)\n    model.train();before=",1)
+    if i==22:
+        src_i=src_i.replace("results['preflight_binary']=preflight(m,data,['causes'])","results['preflight_binary']=preflight(m,data,['causes']);save_json(root/'results.json',results)\n    print('V3_STAGE binary_native_smoke_PASS',flush=True)")
+        src_i=src_i.replace("results['preflight_multi']=preflight(m,data,REL_TYPES)","results['preflight_multi']=preflight(m,data,REL_TYPES);save_json(root/'results.json',results)\n    print('V3_STAGE multi_native_smoke_PASS',flush=True)")
+        src_i=src_i.replace("results['baseline_validation']=summary(evaluate(m,data['validation'],['causes']))","results['baseline_validation']=summary(evaluate(m,data['validation'],['causes']));save_json(root/'results.json',results)\n    print('V3_STAGE A0 baseline',results['baseline_validation']['causes'],flush=True)")
+        src_i=src_i.replace("results['oracle_validation']=summary(evaluate(m,data['validation'],['causes'],oracle=True))","results['oracle_validation']=summary(evaluate(m,data['validation'],['causes'],oracle=True));save_json(root/'results.json',results)\n    print('V3_STAGE A0 oracle',results['oracle_validation']['causes'],flush=True)")
+    setcell(i,src_i)
+body="".join(nb["cells"][23]["source"])
+setcell(23,"import traceback\ntry:\n"+''.join("    "+line+"\n" for line in body.splitlines())+'''except Exception as exc:
+    traceback.print_exc()
+    print("V3_PRIMARY_FAILURE:",type(exc).__name__,str(exc),flush=True)
+    p=WORK/"run/results.json"
+    if p.exists():
+        q=json.loads(p.read_text()); q["status"]="FAILED"; q["failure"]={"type":type(exc).__name__,"message":str(exc),"trace":traceback.format_exc()}
+        save_json(p,q)
+    raise
+''')
+
 # Ensure all cells compile before renting GPU.
 for c in nb["cells"]:
     if c["cell_type"]=="code":compile("".join(c["source"]),"v3_notebook_cell","exec")
