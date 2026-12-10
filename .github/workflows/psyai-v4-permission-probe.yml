@@ -1,0 +1,9 @@
+name: PsyAI V4 permission probe
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo workflow-write-probe
