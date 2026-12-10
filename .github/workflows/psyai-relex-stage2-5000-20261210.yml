@@ -1,0 +1,198 @@
+name: PsyAI Relex stage 2 — 5000 examples
+on:
+  push:
+    branches: [psyai-relex-stage2-5000-20261210]
+    paths: ['.github/psyai-relex-stage2-5000-20261210.once']
+permissions:
+  contents: read
+concurrency:
+  group: psyai-colab-cpu-global-nonparallel
+  cancel-in-progress: false
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Checkout pinned private synthetic research code
+        uses: actions/checkout@v4
+        with:
+          repository: vicrex/PSYAI_PROFESSIONAL
+          ref: b99cf78665663b91c462b4b45fbcae761255cbc6
+          path: private_psyai
+          fetch-depth: 1
+          persist-credentials: false
+          ssh-key: ${{ secrets.PSYAI_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
+      - name: Validate 5000 training + 400 held-out records and exact notebook source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p delivery
+          python - <<'PY'
+          import json, pathlib, hashlib, os
+          root=pathlib.Path("private_psyai")
+          p=root/"tools/psyai_gliner_gpu_pilot.py"
+          s=p.read_text()
+          ext=(root/"tools/psyai_gliner_gpu_v2.py").read_text()
+          guard='if __name__=="__main__":raise SystemExit(main())'
+          assert s.count(guard)==1
+          base=s.replace(guard,"")
+          ns={"__name__":"dataset_validation"}
+          exec(compile(base+"\n"+ext,"dataset_validation","exec"),ns)
+          data,old=ns["build_v2"]()
+          manifest=ns["stats"](data)
+          assert [manifest[k]["examples"] for k in ("train","validation","test")]==[5000,200,200]
+          assert len(manifest["train"]["labels"])==12
+          assert manifest["train"]["positive_relations"]==1600 and manifest["train"]["relation_negative_rows"]==1600
+          assert manifest["validation"]["positive_relations"]==manifest["test"]["positive_relations"]==100
+          old_dev=(root/"tests/fixtures/sge_gliner_ru_dev_36_20261209.json").read_text()
+          cases=ns["original_dev_cases"](old_dev)
+          assert len(cases)==36 and sum(len(c["relations"]) for c in cases)==7
+          assert not {c["text"] for c in cases}&{c["text"] for cs in data.values() for c in cs}
+          assert old["train"] and ns["stats"](old)["train"]["sha256"]=="7aa3bd33e50e8833ce67cc2c6c1c42a869141b3761a461a705d394bea7dcbae2"
+          nb=root/"notebooks/PsyAI_GLiNER_Relex_Training_5000.ipynb"
+          nbtext=nb.read_text()
+          n=json.loads(nbtext)
+          assert n["nbformat"]==4
+          for c in n["cells"]:
+              if c["cell_type"]=="code":compile("".join(c["source"]),"notebook_cell","exec")
+          assert "".join("".join(n["cells"][i]["source"]) for i in [3,5,7])==base
+          assert "".join("".join(n["cells"][i]["source"]) for i in [9,11,14])==ext
+          run_url="https://github.com/vicrex/avrora-colab-launcher/actions/runs/"+os.environ["GITHUB_RUN_ID"]
+          remote=base+"\n"+ext+"\nOLD_DEV_JSON="+repr(old_dev)+"\nNOTEBOOK_JSON="+repr(nbtext)+"\nRUN_URL="+repr(run_url)+"\n"+pathlib.Path("tools/psyai_relex_stage2_package.py").read_text()
+          compile(remote,"remote_train.py","exec")
+          pathlib.Path("remote_train.py").write_text(remote)
+          pathlib.Path("delivery/dataset_manifest.json").write_text(json.dumps(manifest,indent=2))
+          print("VALIDATED_SYNTHETIC_COUNTS",5000,200,200)
+          print("STAGE1_DATASET_SHA_MATCH")
+          print("NOTEBOOK_SOURCE_PARITY_PASS")
+          print("V2_DATASET_MANIFEST="+json.dumps(manifest,separators=(",",":")))
+          PY
+          rm -rf private_psyai
+      - name: Reuse existing Colab authorization
+        env:
+          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+        run: python tools/write_adc.py
+      - name: Install pinned transport
+        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4'
+      - name: Request T4 GPU, reproduce exact stage 1 and continue stage 2
+        id: train
+        shell: bash
+        run: |
+          set +e
+          colab --auth=adc run --gpu T4 --keep -s psyai-relex-stage2-${GITHUB_RUN_ID} --timeout 3600 remote_train.py > private_train.log 2>&1
+          rc=$?
+          set -e
+          export TRAIN_EXIT="$rc"
+          python - <<'PY'
+          import json,os,pathlib,re
+          p=pathlib.Path("private_train.log")
+          s=p.read_text(errors="replace") if p.exists() else ""
+          for marker,name in [("RELEX_PARTS=","parts.json"),("V2_DATASET_VALIDATED=","remote_dataset_manifest.json")]:
+              found=[x.split(marker,1)[1] for x in s.splitlines() if x.startswith(marker)]
+              if len(found)==1:
+                  obj=json.loads(found[0]);pathlib.Path("delivery",name).write_text(json.dumps(obj,indent=2));print(marker+json.dumps(obj,separators=(",",":")))
+          lines=[x.split("V2_PUBLIC_RECEIPT=",1)[1] for x in s.splitlines() if x.startswith("V2_PUBLIC_RECEIPT=")]
+          if len(lines)==1:
+              obj=json.loads(lines[0])
+              pathlib.Path("delivery/results.json").write_text(json.dumps(obj,indent=2))
+              print("V2_AGGREGATE="+json.dumps(obj,ensure_ascii=True,separators=(",",":")))
+          else:
+              low=s.lower()
+              reason="NO_COMPLETED_TRAINING_RECEIPT"
+              if re.search(r"quota|resource.exhausted|quota.exceeded|exceeded.*limit",low):reason="COLAB_QUOTA_OR_RESOURCE_LIMIT"
+              elif re.search(r"failed to assign|accelerator.*unavailable|status.*412|http 412",low):reason="COLAB_GPU_ASSIGNMENT_REJECTED"
+              elif "cuda_not_available" in low:reason="CUDA_NOT_AVAILABLE"
+              elif "gpu_memory_below_pilot_gate" in low:reason="GPU_MEMORY_BELOW_PILOT_GATE"
+              elif "stage1_weight_sha_mismatch" in low:reason="STAGE1_WEIGHT_SHA_MISMATCH"
+              elif "stage1_replay_failed" in low:reason="STAGE1_REPLAY_FAILED"
+              else:
+                  # Only expose bounded stage markers, no source lines or credentials.
+                  for x in s.splitlines():
+                      if x.startswith(("GPU ","STAGE1_WEIGHT_SHA_MATCH ","V2_TRAINED ")):
+                          print(x[:500])
+              obj={"status":"BLOCKED_OR_INCOMPLETE","reason":reason,"exit":os.environ["TRAIN_EXIT"]}
+              pathlib.Path("delivery/results.json").write_text(json.dumps(obj))
+              print(json.dumps(obj))
+          PY
+      - name: Retrieve encrypted successful model exports and verify checksum
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,os
+          p=pathlib.Path("delivery/results.json")
+          if not p.exists():raise SystemExit(0)
+          r=json.loads(p.read_text())
+          if not r.get("models"):raise SystemExit(0)
+          m=r["models"][0]
+          assert m["kind"]=="relex"
+          manifest=json.loads(pathlib.Path("delivery/parts.json").read_text())
+          assert manifest["sha256"]==m["download_sha256"] and manifest["size"]==m["download_bytes"]
+          target=pathlib.Path("delivery/psyai_relex.enc")
+          session="psyai-relex-stage2-"+os.environ["GITHUB_RUN_ID"]
+          h=hashlib.sha256()
+          try:
+              with target.open("wb") as out:
+                  for i,part in enumerate(manifest["parts"]):
+                      name=f"psyai_relex.part{i:03d}"
+                      assert part["name"]==name and 0<part["size"]<=64*1024*1024
+                      tmp=pathlib.Path(name)
+                      for attempt in range(3):
+                          tmp.unlink(missing_ok=True)
+                          try:
+                              q=subprocess.run(["colab","--auth=adc","download","-s",session,"/content/"+name,str(tmp)],capture_output=True,timeout=180)
+                              if q.returncode==0 and tmp.exists() and tmp.stat().st_size==part["size"] and hashlib.file_digest(tmp.open("rb"),"sha256").hexdigest()==part["sha256"]:break
+                              print("PART_RETRY",i,attempt+1,"exit",q.returncode,flush=True)
+                          except subprocess.TimeoutExpired:print("PART_TIMEOUT",i,attempt+1,flush=True)
+                      else:
+                          tmp.unlink(missing_ok=True)
+                          raise RuntimeError("CHUNK_DOWNLOAD_FAILED")
+                      data=tmp.read_bytes();out.write(data);h.update(data);tmp.unlink()
+                      print("PART_VERIFIED",i+1,len(manifest["parts"]),flush=True)
+              assert target.stat().st_size==manifest["size"] and h.hexdigest()==manifest["sha256"]
+              m["delivery_status"]="VERIFIED_ENCRYPTED_EXPORT"
+              print("VERIFIED_ENCRYPTED_EXPORT","relex",target.stat().st_size,h.hexdigest())
+          except Exception as e:
+              target.unlink(missing_ok=True);m["delivery_status"]="DOWNLOAD_FAILED"
+              print("EXPORT_ERROR",type(e).__name__,flush=True)
+          finally:p.write_text(json.dumps(r,indent=2))
+          PY
+      - name: Release only this training runtime
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+            colab --auth=adc stop -s psyai-relex-stage2-${GITHUB_RUN_ID} >/dev/null 2>&1 || true
+            rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+          fi
+          rm -rf private_psyai remote_train.py private_train.log
+      - name: Publish metrics and encrypted owner-only artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: psyai-relex-stage2-${{ github.run_id }}
+          path: delivery/
+          retention-days: 7
+          if-no-files-found: warn
+          compression-level: 0
+      - name: Fail closed unless Relex export verified
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          p=pathlib.Path("delivery/results.json")
+          assert p.exists()
+          r=json.loads(p.read_text())
+          assert r["status"]=="COMPLETED",r.get("reason",r["status"])
+          assert len(r["models"])==1 and all(m["status"]=="COMPLETED_SYNTHETIC_DIAGNOSTIC" and m.get("delivery_status")=="VERIFIED_ENCRYPTED_EXPORT" for m in r["models"])
+          assert r["models"][0]["stage1_weights_sha256"]=="979aa80811b9092a42ff82cccb8c3f38bdc2d3558d054fa84d858d6bf7f20837"
+          print("RELEX_STAGE2_MODEL_AND_NOTEBOOK_EXPORTED")
+          PY
