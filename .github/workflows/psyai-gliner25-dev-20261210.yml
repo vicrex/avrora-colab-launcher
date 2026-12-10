@@ -1,0 +1,97 @@
+name: PsyAI GLiNER 2.5 DEV Colab one-shot
+on:
+  push:
+    branches: [psyai-gliner25-dev-20261210]
+    paths: ['.github/psyai-gliner25-dev-20261210.once']
+permissions:
+  contents: read
+concurrency:
+  group: psyai-colab-cpu-global-nonparallel
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Checkout only pinned private synthetic fixture
+        uses: actions/checkout@v4
+        with:
+          repository: vicrex/PSYAI_PROFESSIONAL
+          ref: 61cc583cea8b5bd96708c4cc809dd538008cc99a
+          path: private_psyai
+          fetch-depth: 1
+          persist-credentials: false
+          ssh-key: ${{ secrets.PSYAI_SOURCE_DEPLOY_KEY }}
+          ssh-strict: true
+      - name: Validate fixture hash and construct ephemeral remote script
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,pathlib
+          p=pathlib.Path("private_psyai/tests/fixtures/sge_gliner_ru_dev_36_20261209.json")
+          data=p.read_bytes()
+          digest=hashlib.sha256(data).hexdigest()
+          assert digest=="e8e6b5c6c872cd5aec8134b16f322763a4f517ba3c981419ab70cc913b778743"
+          cases=json.loads(data)["cases"]
+          assert len(cases)==36 and sum(len(c["gold_spans"]) for c in cases)==58 and sum(len(c["gold_relations"]) for c in cases)==7
+          cases=[{k:c[k] for k in ("id","text","gold_spans","gold_relations")} for c in cases]
+          source=pathlib.Path("tools/psyai_gliner25_dev_benchmark.py").read_text()
+          script=source+"\nif __name__ == '__main__':\n    raise SystemExit(main("+repr(cases)+","+repr(digest)+"))\n"
+          compile(script,"remote.py","exec")
+          pathlib.Path("remote_gliner25.py").write_text(script)
+          print("SYNTHETIC_DEV_FIXTURE_SHA_PASS")
+          PY
+          rm -rf private_psyai
+      - name: Reuse existing authorized Colab credential
+        env:
+          AVRORA_COLAB_ADC_JSON_B64: ${{ secrets.AVRORA_COLAB_ADC_JSON_B64 }}
+        run: python tools/write_adc.py
+      - name: Install existing Colab transport
+        run: python -m pip install -q --disable-pip-version-check 'google-colab-cli==0.7.4'
+      - name: Run real Colab CPU and verify aggregate receipt
+        shell: bash
+        run: |
+          set +e
+          timeout 720 colab --auth=adc run remote_gliner25.py > private_remote.log 2>&1
+          rc=$?
+          set -e
+          export REMOTE_EXIT="$rc"
+          python - <<'PY'
+          import json,hashlib,os,pathlib,sys
+          p=pathlib.Path("private_remote.log")
+          raw=p.read_text(errors="replace") if p.exists() else ""
+          marker="GLINER25_DEV_RECEIPT="
+          found=[s.split(marker,1)[1] for s in raw.splitlines() if s.startswith(marker)]
+          if len(found)==1:
+              obj=json.loads(found[0]);expected=obj.pop("receipt_sha256")
+              assert expected==hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+              assert obj["fixture_sha256"]=="e8e6b5c6c872cd5aec8134b16f322763a4f517ba3c981419ab70cc913b778743"
+              obj["receipt_sha256"]=expected
+              pathlib.Path("gliner25_dev_receipt.json").write_text(json.dumps(obj,indent=2))
+              print("GLINER25_VERIFIED_AGGREGATE="+json.dumps(obj,ensure_ascii=True,separators=(",",":")))
+              sys.exit(0 if obj["status"]=="COMPLETED_DIAGNOSTIC" else 1)
+          out={"status":"NO_VALID_REMOTE_RECEIPT","remote_exit":os.environ["REMOTE_EXIT"]}
+          pathlib.Path("gliner25_dev_receipt.json").write_text(json.dumps(out))
+          print(json.dumps(out));sys.exit(1)
+          PY
+      - name: Publish only aggregate results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gliner25-dev-receipt-${{ github.run_id }}
+          path: gliner25_dev_receipt.json
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Clean ephemeral files
+        if: always()
+        shell: bash
+        run: |
+          rm -rf private_psyai remote_gliner25.py private_remote.log
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then rm -f "$GOOGLE_APPLICATION_CREDENTIALS"; fi
