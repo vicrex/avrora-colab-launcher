@@ -1,0 +1,209 @@
+name: PsyAI V4 archive transport only
+on:
+  push:
+    branches: [psyai-relex-v4-hard-errors-20261210]
+    paths: ['.github/psyai-v4-drive-transport.once']
+permissions:
+  actions: read
+  contents: read
+concurrency:
+  group: psyai-v4-drive-transport
+  cancel-in-progress: false
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download exact existing encrypted artifact and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p transport/parts transport/metadata
+          curl --fail --silent --show-error --location --retry 2 --max-time 300 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/repos/vicrex/avrora-colab-launcher/actions/artifacts/16429375488/zip -o transport/V4.zip
+          echo '51e79ad8dee93287e6fe5d9a75c5b7f2330d956f7d85438a99ced7dc72335a9e  transport/V4.zip' | sha256sum -c
+          test "$(wc -c < transport/V4.zip)" = 1300878163
+          split -b 64M -d -a 3 transport/V4.zip transport/parts/V4.zip.part
+          python - <<'PY'
+          import hashlib,json,pathlib,zipfile,shutil
+          p=pathlib.Path("transport");parts=sorted((p/"parts").glob("V4.zip.part*"))
+          def sha(f):
+              with f.open("rb") as r:return hashlib.file_digest(r,"sha256").hexdigest()
+          assert len(parts)==20
+          meta={"source_artifact_id":16429375488,"source_run_id":48590416451,"archive_size":(p/"V4.zip").stat().st_size,"archive_sha256":sha(p/"V4.zip"),"parts":[{"name":f.name,"size":f.stat().st_size,"sha256":sha(f)} for f in parts]}
+          (p/"metadata"/"transport_manifest.json").write_text(json.dumps(meta,indent=2))
+          with zipfile.ZipFile(p/"V4.zip") as z:
+              for name in ("results.json","pre_gpu_manifest.json","export_receipt.json","parts.json","v4_executed.ipynb.enc"):
+                  entries=[i for i in z.infolist() if i.filename==name]
+                  assert len(entries)==1,name
+                  with z.open(entries[0]) as src,(p/"metadata"/name).open("wb") as dst:shutil.copyfileobj(src,dst)
+          print("V4_TRANSPORT_PARTS_VERIFIED",len(parts))
+          PY
+      - name: Publish metadata and executed encrypted notebook
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-metadata
+          path: transport/metadata/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 000
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-000
+          path: transport/parts/V4.zip.part000
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 001
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-001
+          path: transport/parts/V4.zip.part001
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 002
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-002
+          path: transport/parts/V4.zip.part002
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 003
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-003
+          path: transport/parts/V4.zip.part003
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 004
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-004
+          path: transport/parts/V4.zip.part004
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 005
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-005
+          path: transport/parts/V4.zip.part005
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 006
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-006
+          path: transport/parts/V4.zip.part006
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 007
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-007
+          path: transport/parts/V4.zip.part007
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 008
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-008
+          path: transport/parts/V4.zip.part008
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 009
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-009
+          path: transport/parts/V4.zip.part009
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 010
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-010
+          path: transport/parts/V4.zip.part010
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 011
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-011
+          path: transport/parts/V4.zip.part011
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 012
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-012
+          path: transport/parts/V4.zip.part012
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 013
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-013
+          path: transport/parts/V4.zip.part013
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 014
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-014
+          path: transport/parts/V4.zip.part014
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 015
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-015
+          path: transport/parts/V4.zip.part015
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 016
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-016
+          path: transport/parts/V4.zip.part016
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 017
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-017
+          path: transport/parts/V4.zip.part017
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 018
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-018
+          path: transport/parts/V4.zip.part018
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Publish encrypted archive part 019
+        uses: actions/upload-artifact@v4
+        with:
+          name: v4-drive-part-019
+          path: transport/parts/V4.zip.part019
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
