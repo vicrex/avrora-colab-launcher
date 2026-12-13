@@ -16,6 +16,7 @@ on:
           - rev2
           - rev2-first
           - rev2-second
+          - rev2-graph
       test_event_file_id:
         description: "Drive file ID for an explicitly TEST_ONLY synthetic loss fixture"
         required: false
@@ -94,7 +95,7 @@ jobs:
 
 
   rev2-drive:
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'rev2-first' || inputs.mode == 'rev2-second') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'rev2-first' || inputs.mode == 'rev2-second' || inputs.mode == 'rev2-graph') }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -104,7 +105,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vicrex/AVRORA
-          ref: 76985b61716e1cf1e4240c6762fe89ee15224741
+          ref: acf24f2aec6154eaa66c00e0002793e26fe28ced
           path: lab
           sparse-checkout: |
             sim_v5
@@ -122,7 +123,12 @@ jobs:
           AVRORA_PRIVATE_DRIVE_ADC_JSON_B64: ${{ secrets.AVRORA_PRIVATE_DRIVE_ADC_JSON_B64 }}
           PYTHONPATH: lab
           CASE_ID: ${{ inputs.mode == 'rev2-first' && '1' || '2' }}
-        run: python -m sim_v5.delivery "$CASE_ID"
+        run: |
+          if [[ "${{ inputs.mode == 'rev2-graph' }}" == "true" ]]; then
+            python -m sim_v5.graph_ack
+          else
+            python -m sim_v5.delivery "$CASE_ID"
+          fi
 
 
   working-sim-loss-review:
