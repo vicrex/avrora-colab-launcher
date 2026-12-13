@@ -13,6 +13,7 @@ on:
           - colab
           - e2e-test
           - loss-review
+          - rev2
       test_event_file_id:
         description: "Drive file ID for an explicitly TEST_ONLY synthetic loss fixture"
         required: false
@@ -46,6 +47,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  rev2-parity:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'rev2' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: vicrex/AVRORA
+          ref: 661829e20e55811a57819302873738e88989f640
+          path: lab
+          sparse-checkout: sim_v5
+          persist-credentials: false
+          ssh-key: ${{ secrets.AVRORA_RESEARCH_CODE_DEPLOY_KEY }}
+          ssh-strict: true
+          ssh-known-hosts: "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: CPU dependencies
+        run: |
+          pip install -q torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q chronos-forecasting==3.0.0 transformers==5.27.1 pandas==3.1.2 numpy==2.5.5 accelerate==1.16.0 einops==0.8.2 psutil websockets requests
+          git clone -q https://github.com/shiyu-coder/Kronos.git lab/benchmarks/Kronos
+          git -C lab/benchmarks/Kronos checkout -q 67b630e67f6a18c9e9be918d9b4337c960db1e9a
+      - name: Verify weights and run 1 then 6
+        working-directory: lab/sim_v5
+        run: |
+          python weights.py
+          python parity.py one
+          python parity.py six
+      - name: Encrypt numerical results
+        if: always()
+        working-directory: lab/sim_v5
+        run: |
+          if test -f cloud-one.json; then
+            tar czf - cloud-*.json | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out ../../forecast.cms recipient.crt
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('forecast.cms') != ''
+        with:
+          name: rev2-forecast-${{ github.run_id }}
+          path: forecast.cms
+
+
   working-sim-loss-review:
     name: Working SIM loss evidence review
     if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'loss-review') }}
@@ -109,7 +154,7 @@ jobs:
   safety-smoke:
     # Pushes to the fallback routing contract run OFFLINE checks only.
     # RUN_REMOTE remains false for push: no Colab/credentials/new trading.
-    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && inputs.mode != 'e2e-test' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && inputs.mode != 'e2e-test' && inputs.mode != 'rev2' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -239,3 +284,4 @@ jobs:
     # Existing schedule only; GAS backup has its own guarded reusable call.
     if: ${{ github.event_name == 'schedule' }}
     uses: ./.github/workflows/bybit-official-archive.yml
+
