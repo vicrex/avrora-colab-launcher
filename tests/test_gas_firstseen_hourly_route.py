@@ -63,9 +63,7 @@ class ExistingHourlyGASFirstseenRouteTests(unittest.TestCase):
         self.assertIn(
             "uses: ./.github/workflows/bybit-official-archive.yml",
             job_block(self.gas, "official-archive-gas-fallback"))
-        self.assertIn(
-            "uses: ./.github/workflows/multifamily-sweep-smoke.yml",
-            job_block(self.gas, "multifamily-shadow-hourly-fallback"))
+        self.assertNotIn("multifamily-shadow-hourly-fallback:", self.gas)
 
     def test_capture_is_real_market_bytes_with_independent_raw_check2(self):
         block = job_block(self.capture, "public-observation")
