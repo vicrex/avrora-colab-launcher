@@ -9,33 +9,17 @@ SWEEP = ROOT / ".github/workflows/multifamily-sweep-smoke.yml"
 
 
 class GasFallbackRoutingTests(unittest.TestCase):
-    def test_existing_gas_full13_dispatch_runs_shadow_once(self):
-        text = PRIVATE_WAVE.read_text(encoding="utf-8")
-        self.assertIn("workflow_dispatch:", text)
-        self.assertIn("      - full13", text)
-        self.assertEqual(text.count("  multifamily-shadow-hourly-fallback:\n"), 1)
-        fallback = text.split("  multifamily-shadow-hourly-fallback:\n", 1)[1]
-        fallback = fallback.split("\n  private-wave:", 1)[0]
-        self.assertIn(
-            "github.event_name == 'workflow_dispatch' && inputs.mode == 'full13'",
-            fallback,
-        )
-        self.assertIn("uses: ./.github/workflows/multifamily-sweep-smoke.yml", fallback)
-        self.assertIn("secrets: inherit", fallback)
-        self.assertNotIn("cron:", fallback)
-
-    def test_schedule_reconciles_gas_using_one_existing_cron(self):
-        launcher = PUBLIC_LAUNCHER.read_text(encoding="utf-8")
-        private_wave = PRIVATE_WAVE.read_text(encoding="utf-8")
-        self.assertEqual(launcher.count('cron: "7 * * * *"'), 1)
-        self.assertEqual(launcher.count("  multifamily-shadow-scheduled:\n"), 1)
-        self.assertIn("if: ${{ github.event_name == 'schedule' }}", launcher)
-        self.assertNotIn("AVRORA_NATIVE_MULTIFAMILY_FALLBACK_ENABLED", launcher)
-        self.assertIn("actions: read", launcher)
-        self.assertIn("actions: read", private_wave)
-        self.assertIn("uses: ./.github/workflows/multifamily-sweep-smoke.yml", launcher)
-        self.assertNotIn("  schedule:", private_wave)
-        self.assertNotIn("  repository_dispatch:", private_wave)
+    def test_existing_clock_retains_sources_without_grid(self):
+        clock = PUBLIC_LAUNCHER.read_text()
+        gas = PRIVATE_WAVE.read_text()
+        self.assertEqual(clock.count('cron: "7 * * * *"'), 1)
+        self.assertNotIn("  schedule:", gas)
+        for route in (clock, gas):
+            self.assertNotIn("uses: ./.github/workflows/multifamily-sweep-smoke.yml", route)
+        for name in ("working-sim-loss-review", "raw-desktop-ack", "capture-official-six-archive", "full13-scheduled"):
+            self.assertIn("  "+name+":", clock)
+        self.assertIn("  official-archive-gas-fallback:", gas)
+        self.assertIn("  workflow_dispatch:", SWEEP.read_text())
 
     def test_sweep_stays_read_only_shadow_and_sha_pinned(self):
         sweep = SWEEP.read_text(encoding="utf-8")

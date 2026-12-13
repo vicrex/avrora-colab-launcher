@@ -171,14 +171,7 @@ jobs:
           AVRORA_RAW_ACK_KEY_HEX: ${{ secrets.AVRORA_RAW_ACK_KEY_HEX }}
         run: python -m tools.avrora_raw_desktop_ack
 
-  # Reconciled fallback on the EXISTING hourly cron (no new timer).
-  # The sweep validates the public aggregate + private Drive ACK for each hour.
-  # Missing or malformed proofs fail closed; GAS-completed hours are not repeated.
-  multifamily-shadow-scheduled:
-    if: ${{ github.event_name == 'schedule' }}
-    uses: ./.github/workflows/multifamily-sweep-smoke.yml
-    secrets: inherit
-
+  # Historical multifamily control remains manual only.
   # This is the only scheduled entry point; one FULL13 candidate per hour.
   full13-scheduled:
     if: ${{ github.event_name == 'schedule' }}
@@ -318,6 +311,3 @@ jobs:
     # Existing schedule only; GAS backup has its own guarded reusable call.
     if: ${{ github.event_name == 'schedule' }}
     uses: ./.github/workflows/bybit-official-archive.yml
-
-
-
