@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: vicrex/AVRORA
-          ref: fb5d0ad7076cb0669ac47ebf1586b02c6b7a369b
+          ref: 76985b61716e1cf1e4240c6762fe89ee15224741
           path: lab
           sparse-checkout: |
             sim_v5
@@ -318,5 +318,6 @@ jobs:
     # Existing schedule only; GAS backup has its own guarded reusable call.
     if: ${{ github.event_name == 'schedule' }}
     uses: ./.github/workflows/bybit-official-archive.yml
+
 
 
